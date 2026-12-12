@@ -2,6 +2,24 @@
 
 A Kotlin Multiplatform + Compose Multiplatform chat client for connecting to an OpenAI-compatible HTTPS chat completions server on **Desktop (JVM)** and **Android**.
 
+## Screenshots
+
+### Desktop (Multi-Chat Sidebar, Compaction & Reasoning)
+
+![Desktop Chat](docs/screenshots/desktop-chat.png)
+
+### Default Generation Settings & HTTPS Server Configuration
+
+| Default Generation Settings | Server & Security Settings |
+| :---: | :---: |
+| ![Default Generation Settings](docs/screenshots/desktop-default-settings.png) | ![HTTPS API Server Settings](docs/screenshots/desktop-server-settings.png) |
+
+### Android / Mobile & Biometric Vault
+
+| Mobile Chat | Biometric Vault Lock |
+| :---: | :---: |
+| <img src="docs/screenshots/mobile-chat.png" alt="Mobile Chat" width="320" /> | <img src="docs/screenshots/android-vault-lock.png" alt="Android Biometric Vault Lock" width="320" /> |
+
 ## Features
 
 - **Strict HTTPS / TLS validation**: Uses OkHttp with the OS/JVM system trust store (Let's Encrypt compatible; plain `http://` URLs are rejected and Android disables cleartext traffic).
