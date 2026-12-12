@@ -1,9 +1,12 @@
 package org.giraffemail.chatapp.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,6 +34,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
@@ -63,6 +67,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -85,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -92,6 +98,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -301,12 +310,53 @@ private fun ActiveChatPane(
         }
     }
 
-    // Track whether the viewport is near the bottom (so streaming only auto-scrolls if user didn't scroll up)
-    val isNearBottom by remember {
+    // Latch auto-scroll to user intent: immediately disengage when user drags/scrolls upward,
+    // and only re-engage when user settles back at the true bottom (or sends a new message).
+    var autoScrollEnabled by remember(activeChat.id) { mutableStateOf(true) }
+
+    val isAtBottom by remember {
         derivedStateOf {
+            if (!listState.canScrollForward) return@derivedStateOf true
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf true
-            lastVisible >= (info.totalItemsCount - 3).coerceAtLeast(0)
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            val lastIndex = info.totalItemsCount - 1
+            if (lastVisible.index < lastIndex) return@derivedStateOf false
+            val itemBottom = lastVisible.offset + lastVisible.size
+            (itemBottom - info.viewportEndOffset) <= 48
+        }
+    }
+
+    val scrollIntentConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Positive Y delta = finger moving down / wheel scrolling up toward earlier messages
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    autoScrollEnabled = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    suspend fun scrollToTrueBottom() {
+        val info = listState.layoutInfo
+        val lastIndex = info.totalItemsCount - 1
+        if (lastIndex < 0) return
+        val lastVisible = info.visibleItemsInfo.lastOrNull()
+        if (lastVisible != null && lastVisible.index == lastIndex) {
+            val remainingPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset + info.afterContentPadding
+            if (remainingPx > 0) {
+                listState.scrollBy(remainingPx.toFloat())
+            }
+        } else {
+            listState.scrollToItem(index = lastIndex, scrollOffset = Int.MAX_VALUE / 2)
+        }
+    }
+
+    // Re-enable auto-scroll once user scrolls all the way back to the bottom and stops dragging
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (!listState.isScrollInProgress && isAtBottom) {
+            autoScrollEnabled = true
         }
     }
 
@@ -328,25 +378,33 @@ private fun ActiveChatPane(
 
     // Jump to bottom when switching to a different chat
     LaunchedEffect(activeChat.id) {
+        autoScrollEnabled = true
         if (visibleMessages.isNotEmpty()) {
             val targetIndex = visibleMessages.lastIndex + if (hasMoreOlder) 1 else 0
-            listState.scrollToItem(targetIndex)
+            listState.scrollToItem(index = targetIndex, scrollOffset = Int.MAX_VALUE / 2)
         }
     }
 
-    // Smooth non-laggy scroll tracking during new messages & streaming
-    val lastMessageId = allMessages.lastOrNull()?.id
-    val lastMessageLength = allMessages.lastOrNull()?.let { it.content.length + it.reasoningContent.length } ?: 0
+    // Scroll to bottom when a new message is appended (e.g. user submits prompt)
+    val lastMessage = allMessages.lastOrNull()
+    val lastMessageId = lastMessage?.id
+    val lastMessageLength = lastMessage?.let { it.content.length + it.reasoningContent.length } ?: 0
     LaunchedEffect(allMessages.size, lastMessageId) {
-        if (visibleMessages.isNotEmpty() && isNearBottom) {
-            val targetIndex = visibleMessages.lastIndex + if (hasMoreOlder) 1 else 0
-            listState.scrollToItem(targetIndex)
+        if (visibleMessages.isEmpty()) return@LaunchedEffect
+        val isNewUserOrStartingStream = lastMessage?.role == ChatRole.USER ||
+            (lastMessage?.isStreaming == true && lastMessage.content.isEmpty() && lastMessage.reasoningContent.isEmpty())
+        if (isNewUserOrStartingStream) {
+            autoScrollEnabled = true
+        }
+        if (autoScrollEnabled && !listState.isScrollInProgress) {
+            scrollToTrueBottom()
         }
     }
-    LaunchedEffect(lastMessageLength) {
-        if (state.isActiveChatGenerating && visibleMessages.isNotEmpty() && isNearBottom) {
-            val targetIndex = visibleMessages.lastIndex + if (hasMoreOlder) 1 else 0
-            listState.scrollToItem(targetIndex)
+
+    // Follow active streaming tokens smoothly without interrupting touch drags or flings
+    LaunchedEffect(lastMessageLength, state.isActiveChatGenerating, autoScrollEnabled) {
+        if (state.isActiveChatGenerating && autoScrollEnabled && !listState.isScrollInProgress && visibleMessages.isNotEmpty()) {
+            scrollToTrueBottom()
         }
     }
 
@@ -526,82 +584,114 @@ private fun ActiveChatPane(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                LazyColumn(
-                    state = listState,
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (hasMoreOlder) {
-                        item(
-                            key = "load-older-header",
-                            contentType = "header",
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.Center,
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(scrollIntentConnection),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (hasMoreOlder) {
+                            item(
+                                key = "load-older-header",
+                                contentType = "header",
                             ) {
-                                AssistChip(
-                                    onClick = {
-                                        val prevFirst = listState.firstVisibleItemIndex
-                                        val prevOffset = listState.firstVisibleItemScrollOffset
-                                        val added = MESSAGE_PAGE_SIZE.coerceAtMost(startIndex)
-                                        visibleCount += added
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AssistChip(
+                                        onClick = {
+                                            val prevFirst = listState.firstVisibleItemIndex
+                                            val prevOffset = listState.firstVisibleItemScrollOffset
+                                            val added = MESSAGE_PAGE_SIZE.coerceAtMost(startIndex)
+                                            visibleCount += added
+                                            coroutineScope.launch {
+                                                listState.scrollToItem(prevFirst + added, prevOffset)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                "Showing ${visibleMessages.size} of $totalCount messages • Load earlier",
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        items(
+                            items = visibleMessages,
+                            key = { it.id },
+                            contentType = { msg ->
+                                when {
+                                    msg.isCompactionSummary -> "compaction"
+                                    msg.isError -> "error"
+                                    msg.role == ChatRole.USER -> "user"
+                                    else -> "assistant"
+                                }
+                            },
+                        ) { message ->
+                            if (message.isCompactionSummary) {
+                                CompactionSummaryCard(
+                                    message = message,
+                                    onCopy = { text ->
+                                        clipboardManager.setText(AnnotatedString(text))
                                         coroutineScope.launch {
-                                            listState.scrollToItem(prevFirst + added, prevOffset)
+                                            snackbarHostState.showSnackbar("Copied summary to clipboard")
                                         }
                                     },
-                                    label = {
-                                        Text(
-                                            "Showing ${visibleMessages.size} of $totalCount messages • Load earlier",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
+                                )
+                            } else {
+                                MessageBubble(
+                                    message = message,
+                                    onCopy = { text ->
+                                        clipboardManager.setText(AnnotatedString(text))
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("Copied to clipboard")
+                                        }
+                                    },
+                                    onRetry = if (message.isError && !state.isGenerating) {
+                                        { controller.retryLastMessage() }
+                                    } else {
+                                        null
                                     },
                                 )
                             }
                         }
                     }
 
-                    items(
-                        items = visibleMessages,
-                        key = { it.id },
-                        contentType = { msg ->
-                            when {
-                                msg.isCompactionSummary -> "compaction"
-                                msg.isError -> "error"
-                                msg.role == ChatRole.USER -> "user"
-                                else -> "assistant"
-                            }
-                        },
-                    ) { message ->
-                        if (message.isCompactionSummary) {
-                            CompactionSummaryCard(
-                                message = message,
-                                onCopy = { text ->
-                                    clipboardManager.setText(AnnotatedString(text))
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Copied summary to clipboard")
-                                    }
-                                },
-                            )
-                        } else {
-                            MessageBubble(
-                                message = message,
-                                onCopy = { text ->
-                                    clipboardManager.setText(AnnotatedString(text))
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Copied to clipboard")
-                                    }
-                                },
-                                onRetry = if (message.isError && !state.isGenerating) {
-                                    { controller.retryLastMessage() }
-                                } else {
-                                    null
-                                },
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !autoScrollEnabled && listState.canScrollForward,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                autoScrollEnabled = true
+                                coroutineScope.launch {
+                                    scrollToTrueBottom()
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            shape = CircleShape,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDownward,
+                                contentDescription = "Scroll to bottom",
                             )
                         }
                     }
@@ -739,10 +829,11 @@ private fun CompactionSummaryCard(
 
             AnimatedVisibility(visible = expanded) {
                 SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    MarkdownText(
+                        markdown = message.content,
+                        baseTextStyle = MaterialTheme.typography.bodyMedium,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onCopyCode = onCopy,
                         modifier = Modifier.padding(top = 10.dp),
                     )
                 }
@@ -1045,10 +1136,20 @@ private fun MessageBubble(
 
                 if (message.content.isNotBlank()) {
                     SelectionContainer {
-                        Text(
-                            text = if (message.isStreaming) "${message.content} ▍" else message.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        if (!isUser && !message.isError) {
+                            MarkdownText(
+                                markdown = message.content,
+                                baseTextStyle = MaterialTheme.typography.bodyLarge,
+                                contentColor = contentColor,
+                                isStreaming = message.isStreaming,
+                                onCopyCode = onCopy,
+                            )
+                        } else {
+                            Text(
+                                text = if (message.isStreaming) "${message.content} ▍" else message.content,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
                     }
                 } else if (message.isStreaming && message.reasoningContent.isBlank()) {
                     Row(

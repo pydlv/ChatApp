@@ -24,6 +24,13 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "ChatApp"
             packageVersion = "1.0.0"
+
+            windows {
+                iconFile.set(project.file("src/main/resources/icons/app-icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/main/resources/icons/app-icon.png"))
+            }
         }
     }
 }
