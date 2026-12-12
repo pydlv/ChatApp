@@ -44,7 +44,13 @@ A Kotlin Multiplatform + Compose Multiplatform chat client for connecting to an 
 - `:desktopApp` — JVM Compose Desktop launcher (`org.giraffemail.chatapp.desktop.MainKt`).
 - `:androidApp` — Android application module (`org.giraffemail.chatapp.android.MainActivity`).
 
-## Running
+## Installing on Android (GitHub Releases)
+
+1. Open the [**Releases**](https://github.com/pydlv/ChatApp/releases) page on your Android phone and download the latest `ChatApp-<version>-android.apk`.
+2. Tap the downloaded `.apk` (enable *"Install unknown apps"* for your browser/Files app if prompted).
+3. Optional: Use [Obtainium](https://github.com/ImranR98/Obtainium) pointed at `https://github.com/pydlv/ChatApp` for automatic update checks without Google Play or ADB.
+
+## Running from Source
 
 ### Desktop (JVM)
 
@@ -63,6 +69,10 @@ A Kotlin Multiplatform + Compose Multiplatform chat client for connecting to an 
 ```bash
 ./gradlew :shared:desktopTest
 ```
+
+### Automated Releases
+
+Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) runs [`.github/workflows/release.yml`](.github/workflows/release.yml), verifies unit tests, builds the Android APK (release-signed when repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are configured), and publishes it with `SHA256SUMS.txt` to GitHub Releases.
 
 ## Connecting to an OpenAI-Compatible HTTPS Server
 
